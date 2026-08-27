@@ -59,8 +59,8 @@ without scanning every key. Expiry is handled two ways:
 Measured on 1,000,000 operations (`benchmark/benchmark.cpp`):
 
 ```
-SET: 0.186s total  →  ~5,362,740 ops/sec
-GET: 0.062s total  →  ~16,093,348 ops/sec
+SET: 0.675s total  →  ~1,482,072 ops/sec
+GET: 0.108s total  →  ~9,281,862 ops/sec
 ```
 
 ## Build & run
