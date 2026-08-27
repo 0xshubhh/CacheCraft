@@ -1,0 +1,6 @@
+cachecraft
+test_cache
+benchmark_run
+*.o
+*.exe
+build/
