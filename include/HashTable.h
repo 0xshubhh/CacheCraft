@@ -1,10 +1,12 @@
 #ifndef HASHTABLE_H
 #define HASHTABLE_H
 
-#include <string>
+#include <cstddef>
+#include <cstdint>
 #include <list>
-#include <vector>
+#include <string>
 #include <utility>
+#include <vector>
 
 // Forward declaration — the actual node lives in Cache.h since it's
 // shared between the hash table (for O(1) lookup) and the doubly
@@ -17,7 +19,8 @@ struct CacheNode;
 // (rehashes) automatically to keep operations close to O(1).
 class HashTable {
 public:
-    explicit HashTable(size_t initialBuckets = 16);
+    // A request for 0 buckets is raised to 1, so "hash % buckets" is always valid.
+    explicit HashTable(std::size_t initialBuckets = 16);
 
     // Insert or overwrite the pointer stored for `key`.
     void insert(const std::string& key, CacheNode* node);
@@ -30,18 +33,23 @@ public:
     void remove(const std::string& key);
 
     void clear();
-    size_t size() const { return numEntries; }
+    std::size_t size() const { return numEntries; }
+    std::size_t bucketCount() const { return buckets.size(); }
 
 private:
-    // Polynomial rolling hash (djb2-style), then modulo bucket count.
-    size_t hashFunction(const std::string& key) const;
+    using Bucket = std::list<std::pair<std::string, CacheNode*>>;
 
-    // Doubles bucket count and re-inserts all entries once load factor
-    // exceeds 0.75 — keeps average chain length short.
+    // djb2 hash. uint64_t rather than unsigned long, which is only
+    // 32 bits on Windows but 64 bits on Linux.
+    static std::uint64_t hashKey(const std::string& key);
+
+    std::size_t bucketIndex(const std::string& key) const;
+
+    // Doubles the bucket count and moves every entry to its new bucket.
     void rehash();
 
-    std::vector<std::list<std::pair<std::string, CacheNode*>>> buckets;
-    size_t numEntries;
+    std::vector<Bucket> buckets;
+    std::size_t numEntries;
 };
 
 #endif // HASHTABLE_H

@@ -1,8 +1,10 @@
 #ifndef CACHE_H
 #define CACHE_H
 
-#include <string>
+#include <cstddef>
+#include <functional>
 #include <queue>
+#include <string>
 #include <vector>
 #include "HashTable.h"
 
@@ -13,7 +15,7 @@
 struct CacheNode {
     std::string key;
     std::string value;
-    long long expiryTime; // epoch milliseconds; -1 means "never expires"
+    long long expiryTime; // steady-clock milliseconds; -1 means "never expires"
     CacheNode* prev;
     CacheNode* next;
 
@@ -22,7 +24,7 @@ struct CacheNode {
 };
 
 // Entry pushed onto the min-heap so we can always find "what expires
-// next" in O(log n) without scanning every key.
+// next" without scanning every key.
 struct ExpiryEntry {
     long long expiryTime;
     std::string key;
@@ -31,23 +33,40 @@ struct ExpiryEntry {
     }
 };
 
+// Not thread-safe: even get() modifies the LRU list.
 class Cache {
 public:
-    explicit Cache(size_t capacity);
+    static constexpr long long NO_TTL = -1;
+
+    explicit Cache(std::size_t capacity);
     ~Cache();
 
-    // ttlSeconds = -1 means the key never expires.
-    void set(const std::string& key, const std::string& value, long long ttlSeconds = -1);
+    // The cache owns raw node pointers. The default copy would copy those
+    // pointers and both destructors would free them (double free).
+    Cache(const Cache&) = delete;
+    Cache& operator=(const Cache&) = delete;
+
+    // NO_TTL means the key never expires. Any other ttlSeconds <= 0 means
+    // "already expired", so the key is removed rather than stored.
+    void set(const std::string& key, const std::string& value, long long ttlSeconds = NO_TTL);
 
     // Returns true and fills valueOut if the key exists and hasn't expired.
     bool get(const std::string& key, std::string& valueOut);
 
     void del(const std::string& key);
-    size_t size() const { return table.size(); }
+
+    // Number of live keys. Sweeps first, so expired keys are not counted.
+    std::size_t size();
     void clear();
 
+    // Heap entries, including stale ones. Exposed so tests can check it stays bounded.
+    std::size_t expiryHeapSize() const { return expiryHeap.size(); }
+
 private:
-    size_t capacity;
+    using ExpiryHeap =
+        std::priority_queue<ExpiryEntry, std::vector<ExpiryEntry>, std::greater<ExpiryEntry>>;
+
+    std::size_t capacity;
     HashTable table;
 
     // Sentinel-based doubly linked list: head->next is most recently
@@ -56,19 +75,23 @@ private:
     CacheNode* head;
     CacheNode* tail;
 
-    std::priority_queue<ExpiryEntry, std::vector<ExpiryEntry>, std::greater<ExpiryEntry>> expiryHeap;
+    ExpiryHeap expiryHeap;
 
     void addToHead(CacheNode* node);
-    void removeNode(CacheNode* node);
+    void unlinkNode(CacheNode* node);
     void moveToHead(CacheNode* node);
+    void destroyNode(CacheNode* node); // unlink + remove from table + delete
     void evictLRU();
     bool isExpired(const CacheNode* node) const;
 
-    // Pops any already-expired entries sitting at the top of the heap.
-    // Lazy w.r.t. timing (only runs on access), but keeps the cache
-    // from silently holding stale entries indefinitely.
+    // Removes every key whose TTL has passed.
     void activeExpirySweep();
 
+    // Pushes an expiry, first rebuilding the heap if it is mostly stale entries.
+    void pushExpiry(const std::string& key, long long expiry);
+    void rebuildExpiryHeap();
+
+    static long long expiryFromTtl(long long ttlSeconds);
     static long long nowMillis();
 };
 
