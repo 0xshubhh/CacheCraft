@@ -33,16 +33,22 @@ This means the engine can always find "what expires next" in O(log n)
 without scanning every key. Expiry is handled two ways:
 - **Lazy:** checked when a key is accessed via `GET`.
 - **Active:** a sweep pops already-expired entries off the top of the heap
-  on every `SET`/`GET` call, so stale keys don't sit around unused forever.
+  on every `SET`/`GET`/`SIZE` call, so stale keys don't sit around unused forever.
+
+Changing or deleting a key leaves its old heap entry behind, because a heap
+cannot remove from the middle. Stale entries are skipped when they reach the
+top, and the heap is rebuilt from live keys once more than about half of it is
+stale, so its size stays O(capacity).
 
 ## Complexity
 
 | Operation      | Time Complexity  |
 |----------------|-------------------|
-| `SET`          | O(1) average      |
+| `SET`, no TTL  | O(1) average      |
+| `SET` with TTL | O(log n) heap push |
 | `GET`          | O(1) average      |
 | LRU eviction   | O(1)               |
-| Expiry check   | O(1) amortized (lazy) / O(log n) per active pop |
+| Expiry check   | O(1) when nothing is due / O(log n) per expired key |
 | Space          | O(capacity)        |
 
 ## Edge cases handled (see `tests/test_cache.cpp`)
@@ -53,15 +59,34 @@ without scanning every key. Expiry is handled two ways:
 - Reading an expired key behaves as a cache miss, not stale data
 - Keys set without a TTL never expire
 - Empty-cache lookups and explicit deletes are handled cleanly
+- Extending or removing a TTL is not undone by the old heap entry
+- Zero, negative and very large TTLs are handled without undefined behaviour
+- Random operations are compared against a simple reference LRU model
+
+## Limitations
+
+- Not thread-safe: even `GET` changes the LRU order, so sharing needs a lock
+- Capacity counts keys, not bytes
+- If many keys expire together, the next call removes all of them at once
 
 ## Benchmark results
 
-Measured on 1,000,000 operations (`benchmark/benchmark.cpp`):
+Measured with `benchmark/benchmark.cpp` on an Intel Core i3-10110U laptop
+(Ubuntu on WSL2, `g++ -O2`, single thread): 1,000,000 operations per workload
+on a cache with a capacity of 100,000 keys.
 
-```
-SET: 0.675s total  →  ~1,482,072 ops/sec
-GET: 0.108s total  →  ~9,281,862 ops/sec
-```
+| Workload                         | Throughput       | Average time |
+|----------------------------------|------------------|--------------|
+| `GET`, all hits                  | 2.36M ops/sec    | 424 ns       |
+| `GET`, all misses                | 7.43M ops/sec    | 135 ns       |
+| `SET`, update existing key       | 2.36M ops/sec    | 424 ns       |
+| `SET`, new key (90% cause evict) | 5.91M ops/sec    | 169 ns       |
+| `SET` with TTL, update existing  | 1.38M ops/sec    | 725 ns       |
+
+Each figure is the median of 3 program runs, and each program run reports the
+median of 5 passes. One of the 3 runs was much slower for `GET` (0.52M hits/sec),
+so expect variation on a laptop. New-key `SET`s run in sequential key order while
+the other workloads use random order, so those rows are not directly comparable.
 
 ## Build & run
 
@@ -71,10 +96,18 @@ make test       # builds and runs the unit tests
 make benchmark  # builds and runs the throughput benchmark
 ```
 
+On Windows without `make` (MinGW-w64 `g++`, run from the project folder):
+
+```
+g++ -std=c++17 -O2 -Wall -Wextra -static -I include src/main.cpp src/HashTable.cpp src/Cache.cpp -o cachecraft.exe
+g++ -std=c++17 -O2 -Wall -Wextra -static -I include tests/test_cache.cpp src/HashTable.cpp src/Cache.cpp -o test_cache.exe
+g++ -std=c++17 -O2 -Wall -Wextra -static -I include benchmark/benchmark.cpp src/HashTable.cpp src/Cache.cpp -o benchmark.exe
+```
+
 ## CLI usage
 
 ```
-CacheCraft — In-Memory Cache Engine (capacity = 5)
+CacheCraft - In-Memory Cache Engine (capacity = 5)
 Commands: SET key value [EX seconds] | GET key | DEL key | SIZE | CLEAR | EXIT
 
 > SET name shubham
