@@ -1,30 +1,29 @@
 #include "../include/HashTable.h"
 
-HashTable::HashTable(size_t initialBuckets) : numEntries(0) {
-    buckets.resize(initialBuckets);
-}
+HashTable::HashTable(std::size_t initialBuckets)
+    : buckets(initialBuckets == 0 ? 1 : initialBuckets), numEntries(0) {}
 
-size_t HashTable::hashFunction(const std::string& key) const {
-    // djb2 hash — simple, fast, and spreads keys well for short strings.
-    unsigned long hash = 5381;
+std::uint64_t HashTable::hashKey(const std::string& key) {
+    std::uint64_t hash = 5381;
     for (unsigned char c : key) {
         hash = ((hash << 5) + hash) + c; // hash * 33 + c
     }
-    return static_cast<size_t>(hash) % buckets.size();
+    return hash;
+}
+
+std::size_t HashTable::bucketIndex(const std::string& key) const {
+    return static_cast<std::size_t>(hashKey(key) % buckets.size());
 }
 
 void HashTable::rehash() {
-    size_t newBucketCount = buckets.size() * 2;
-    std::vector<std::list<std::pair<std::string, CacheNode*>>> newBuckets(newBucketCount);
+    std::vector<Bucket> newBuckets(buckets.size() * 2);
 
     for (auto& bucket : buckets) {
-        for (auto& entry : bucket) {
-            unsigned long hash = 5381;
-            for (unsigned char c : entry.first) {
-                hash = ((hash << 5) + hash) + c;
-            }
-            size_t idx = static_cast<size_t>(hash) % newBucketCount;
-            newBuckets[idx].push_back(entry);
+        while (!bucket.empty()) {
+            const std::size_t idx =
+                static_cast<std::size_t>(hashKey(bucket.front().first) % newBuckets.size());
+            // splice relinks the existing list node: no string copy, no allocation.
+            newBuckets[idx].splice(newBuckets[idx].end(), bucket, bucket.begin());
         }
     }
 
@@ -32,25 +31,24 @@ void HashTable::rehash() {
 }
 
 void HashTable::insert(const std::string& key, CacheNode* node) {
-    // Load factor check before insert — keeps chains short.
-    if (numEntries + 1 > buckets.size() * 3 / 4) {
-        rehash();
-    }
-
-    size_t idx = hashFunction(key);
-    for (auto& entry : buckets[idx]) {
+    for (auto& entry : buckets[bucketIndex(key)]) {
         if (entry.first == key) {
-            entry.second = node; // overwrite existing
+            entry.second = node; // overwrite existing: size is unchanged, so never rehash
             return;
         }
     }
-    buckets[idx].emplace_back(key, node);
+
+    // Grow if this new entry would push the load factor above 0.75.
+    if (numEntries + 1 > buckets.size() * 3 / 4) {
+        rehash();
+    }
+    // Recompute the index: rehash() may have changed the bucket count.
+    buckets[bucketIndex(key)].emplace_back(key, node);
     numEntries++;
 }
 
 CacheNode* HashTable::find(const std::string& key) const {
-    size_t idx = hashFunction(key);
-    for (const auto& entry : buckets[idx]) {
+    for (const auto& entry : buckets[bucketIndex(key)]) {
         if (entry.first == key) {
             return entry.second;
         }
@@ -59,8 +57,7 @@ CacheNode* HashTable::find(const std::string& key) const {
 }
 
 void HashTable::remove(const std::string& key) {
-    size_t idx = hashFunction(key);
-    auto& bucket = buckets[idx];
+    auto& bucket = buckets[bucketIndex(key)];
     for (auto it = bucket.begin(); it != bucket.end(); ++it) {
         if (it->first == key) {
             bucket.erase(it);
